@@ -2,22 +2,26 @@
 set -e
 
 # Konfiguration
-TAG="v1.12.0"                   # Release-Tag (z. B. v1.0.0)
+TAG="v1.12.1"                   # Release-Tag (z. B. v1.0.0)
 ASSET_FILE="./app/build/outputs/apk/release/app-release.apk"  # Pfad zur Asset-Datei
-RELEASE_TITLE="Üstra Widget 1.12.0" # Optional: Release-Titel
+RELEASE_TITLE="Üstra Widget 1.12.1" # Optional: Release-Titel
 RELEASE_NOTES=$(cat <<'NOTES'
-## Üstra Widget 1.12.0
+## Üstra Widget 1.12.1
 
-### 📍 Station in der Nähe wählen
+### ⚡ Schnelleres Widget
 
-- Die Stationsauswahl per GPS zeigt jetzt immer alle Halte in der Nähe, Bus und Bahn. Bisher galt dort der Bus/Bahn-Filter der aktuellen Station. Mit „Nur Bahn“ fehlten so z.B. in Garbsen alle reinen Bushalte.
-- War ein Filter aktiv, steht unter „Station wählen“ ein Hinweis wie *„Filter „Bahn“ aufgehoben – tippen für nur Bahn“*. Ein Tipp darauf schaltet den Filter wieder ein.
-- Der Filter einer gewählten Station wird nur noch zurückgesetzt, wenn die Station damit leer bliebe.
+- Klicks im Widget reagieren spürbar schneller. Nach einer Pause dauerte z.B. das Umschalten zwischen Minuten und Uhrzeit bisher rund 1,4 Sekunden, jetzt etwa 0,8 Sekunden. Das Widget wird pro Klick nur noch einmal statt zweimal neu gezeichnet.
+- Beim Antippen hellt die Schaltfläche sofort auf, statt erst eine Animation abzuspielen.
 
-### ℹ️ Meldungen
+### 🔄 Aktualisieren
 
-- Das graue (i) öffnet jetzt denselben Meldungsdialog wie das gelbe (i). Er zeigt die ausgeblendeten Meldungen der sichtbaren Linien. Häkchen entfernen blendet eine Meldung wieder ein.
-- Gibt es keine, steht dort „Keine Meldungen für diese Linien“.
+- Ein hängender Refresh lässt sich jetzt abbrechen: Ein Tipp auf das Aktualisieren-Symbol startet sofort einen neuen Abruf. Bisher wurde der Tipp bis zu 15 Sekunden lang ignoriert.
+- Nach einem Wechsel von Station oder Steig werden die neuen Abfahrten sofort geladen, auch wenn gerade noch ein Abruf lief.
+- Der Kopfbereich springt beim Aktualisieren nicht mehr.
+
+### 🧹 Unter der Haube
+
+- Zwischengespeicherte Abfahrten von Stationen, die länger als 6 Stunden nicht aktualisiert wurden, werden aufgeräumt.
 NOTES
 )  # Optional: Release-Notizen
 
