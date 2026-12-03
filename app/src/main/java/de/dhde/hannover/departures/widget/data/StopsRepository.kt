@@ -15,14 +15,23 @@ class StopsRepository(context: Context) {
     private val CACHE_DURATION_MS = 7L * 24 * 60 * 60 * 1000 // 7 Tage
     private val gson = Gson()
 
+    private companion object {
+        /** Prozessweiter Cache der geparsten Datei (keyed by lastModified) – das Parsen der
+         *  kompletten Stops-JSON kostete bei jedem Picker-/GPS-Klick spürbar Zeit. */
+        @Volatile private var memCache: Pair<Long, List<StationSearchResult>>? = null
+    }
+
     suspend fun getAllStops(): List<StationSearchResult> = withContext(Dispatchers.IO) {
         // Prüfen, ob Cache existiert und noch gütlig ist
         if (file.exists() && (System.currentTimeMillis() - file.lastModified() < CACHE_DURATION_MS)) {
+            val modified = file.lastModified()
+            memCache?.takeIf { it.first == modified }?.let { return@withContext it.second }
             try {
                 val json = file.readText()
                 val type = TypeToken.getParameterized(List::class.java, StationSearchResult::class.java).type
                 val stops: List<StationSearchResult> = gson.fromJson(json, type)
                 if (stops.isNotEmpty()) {
+                    memCache = modified to stops
                     return@withContext stops
                 }
             } catch (e: Exception) {
@@ -38,6 +47,7 @@ class StopsRepository(context: Context) {
             if (stops.isNotEmpty()) {
                 val json = gson.toJson(stops)
                 file.writeText(json)
+                memCache = file.lastModified() to stops
             }
             stops
         } catch (e: Exception) {

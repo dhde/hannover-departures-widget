@@ -52,6 +52,20 @@ android {
     }
 
     buildTypes {
+        debug {
+            // Parallel zur Play-Version installierbar (eigene Paket-ID, eigene Daten).
+            applicationIdSuffix = ".debug"
+            versionNameSuffix = "-debug"
+        }
+        // Wie release (R8, nicht debuggable), aber mit Debug-Key und .debug-Paket-ID:
+        // für realistische Performance-Messungen parallel zur Play-Version.
+        create("staging") {
+            initWith(getByName("release"))
+            applicationIdSuffix = ".debug"
+            versionNameSuffix = "-staging"
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += listOf("release")
+        }
         release {
             signingConfig = signingConfigs.getByName("release")
             isMinifyEnabled = true

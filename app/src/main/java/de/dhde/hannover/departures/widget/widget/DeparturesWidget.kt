@@ -5,6 +5,8 @@ import android.content.Context
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import kotlinx.coroutines.flow.first
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -57,12 +59,12 @@ import de.dhde.hannover.departures.widget.ui.UestraColors
 import de.dhde.hannover.departures.widget.data.DEFAULT_STATION_ID
 import de.dhde.hannover.departures.widget.widget.RefreshAction
 import de.dhde.hannover.departures.widget.widget.ChangeTabAction
+import de.dhde.hannover.departures.widget.widget.ToggleTimeDisplayAction
 import de.dhde.hannover.departures.widget.widget.ChangeStationAction
 import de.dhde.hannover.departures.widget.widget.ChangePlatformAction
 import de.dhde.hannover.departures.widget.widget.OpenPlatformPickerAction
 import de.dhde.hannover.departures.widget.widget.ClosePlatformPickerAction
 import de.dhde.hannover.departures.widget.widget.PickPlatformAction
-import de.dhde.hannover.departures.widget.widget.ToggleTimeDisplayAction
 import de.dhde.hannover.departures.widget.widget.OpenPickerAction
 import de.dhde.hannover.departures.widget.widget.PickCandidateAction
 import de.dhde.hannover.departures.widget.widget.SetPickerFilterAction
@@ -274,6 +276,22 @@ object PickerAutoCloseAlarm {
 class DeparturesWidget : GlanceAppWidget() {
     companion object {
         private val gson = Gson()
+
+        /** Anzahl aktiver Kompositionen (eine pro gerenderter Größe) in diesem Prozess. */
+        private val activeCompositions = java.util.concurrent.atomic.AtomicInteger(0)
+
+        /** true, solange eine Glance-Session läuft – dann reagiert sie selbst auf DataStore-Änderungen. */
+        val isSessionActive: Boolean get() = activeCompositions.get() > 0
+
+        /**
+         * Neuzeichnen nur anstoßen, wenn KEINE Session läuft. In einer laufenden Session
+         * recomposed Glance schon über die beobachteten Flows; ein zusätzliches updateAll()
+         * schickte die RemoteViews ein zweites Mal an den Launcher (gemessen: 2 Updates pro Klick,
+         * ~100–150 ms auseinander → sichtbares Hakeln).
+         */
+        suspend fun updateIfIdle(context: Context) {
+            if (!isSessionActive) DeparturesWidget().updateAll(context)
+        }
     }
 
     // Exact: LocalSize liefert die echte Widget-Breite (für die Steig-Chips, siehe FilterSegmentedRow).
@@ -290,53 +308,117 @@ class DeparturesWidget : GlanceAppWidget() {
 
         // Android 8–12: Context mit gewählter App-Sprache für alle getString-Aufrufe im Widget.
         val localized = de.dhde.hannover.departures.widget.data.AppLocale.wrap(context)
+
+        // Startwerte VOR provideContent einmal lesen (DataStore hält sie danach im Speicher).
+        // Sonst rendert die erste Komposition nach jedem Session-Start (= erster Klick nach
+        // ein paar Sekunden Pause) mit Platzhaltern ("MIN", "[]", „Lädt…") und danach jeder
+        // nachtröpfelnde echte Wert erneut → gemessen 3 RemoteViews-Updates / ~1,4 s pro Klick.
+        val t0 = System.currentTimeMillis()
+        val initStationId = repo.activeStationId.first() ?: DEFAULT_STATION_ID
+        val initMaxFavorites = repo.maxFavoritesFlow.first()
+        val initMaxFavRows = repo.maxFavRowsFlow.first()
+        val initMaxRows = repo.maxRowsFlow.first()
+        val initFavorites = repo.favoritesFlow.first()
+        val initStationName = repo.effectiveStationName.first()
+        val initActiveFavUniqueId = repo.activeFavoriteUniqueId.first()
+        val initTabState = filters.getTabStateFlow(initStationId).first()
+        val initPlatformState = filters.getPlatformStateFlow(initStationId).first()
+        val initGpsMode = session.getGpsModeFlow().first()
+        val initTimeDisplayMode = session.getTimeDisplayModeFlow().first()
+        val initLastTickTs = session.lastTickTsFlow().first()
+        val initCachedJson = cache.getDeparturesJsonFlow(initStationId).first()
+        val initLastUpdated = cache.getLastUpdatedFlow(initStationId).first()
+        val initErrorState = session.getErrorStateFlow().first()
+        val initIsRefreshing = session.isRefreshingFlow().first()
+        val initPickerMode = session.pickerModeFlow().first()
+        val initPlatformPickerOpen = session.platformPickerOpenFlow().first()
+        val initPickerCandidates = session.pickerCandidatesFlow().first()
+        val initPickerFilterOverride = session.pickerFilterOverrideFlow().first()
+        val initPickerPrevFilter = session.pickerPrevFilterFlow().first()
+        val initTransportFilters = repo.transportTypesFlow.first()
+        val initIgnoredMessages = repo.ignoredMessagesFlow.first()
+        val initFavoritesHeight = repo.favoritesHeightFlow.first()
+        val initFilterHeight = repo.filterHeightFlow.first()
+        val initGroupDepartures = repo.groupDeparturesFlow.first()
+        val initMaxGroupedDepartures = repo.maxGroupedDeparturesFlow.first()
+        val initGroupedFontSize = repo.groupedFontSizeFlow.first()
+        val initCountdownFormat = repo.countdownFormatFlow.first()
+        val initClockFormat = repo.clockFormatFlow.first()
+        DebugLog.log("[render] session start, initial state read in ${System.currentTimeMillis() - t0}ms")
+
+        // Flows, die per Funktionsaufruf entstehen, nur einmal (bzw. pro Station) erzeugen –
+        // ein neues Flow-Objekt pro Recomposition startet jeden Collector neu.
+        val gpsModeFlow = session.getGpsModeFlow()
+        val timeDisplayModeFlow = session.getTimeDisplayModeFlow()
+        val lastTickTsFlow = session.lastTickTsFlow()
+        val errorStateFlow = session.getErrorStateFlow()
+        val isRefreshingFlow = session.isRefreshingFlow()
+        val pickerModeFlow = session.pickerModeFlow()
+        val platformPickerOpenFlow = session.platformPickerOpenFlow()
+        val pickerCandidatesFlow = session.pickerCandidatesFlow()
+        val pickerFilterOverrideFlow = session.pickerFilterOverrideFlow()
+        val pickerPrevFilterFlow = session.pickerPrevFilterFlow()
+
         provideContent {
           androidx.compose.runtime.CompositionLocalProvider(LocalContext provides localized) {
-            val stationIdState by repo.activeStationId.collectAsState(initial = DEFAULT_STATION_ID)
+            val stationIdState by repo.activeStationId.collectAsState(initial = initStationId)
             val stationId = stationIdState ?: DEFAULT_STATION_ID
 
-            val maxFavorites by repo.maxFavoritesFlow.collectAsState(initial = 3)
-            val maxFavRows by repo.maxFavRowsFlow.collectAsState(initial = 1)
-            val maxRows by repo.maxRowsFlow.collectAsState(initial = 10)
+            val maxFavorites by repo.maxFavoritesFlow.collectAsState(initial = initMaxFavorites)
+            val maxFavRows by repo.maxFavRowsFlow.collectAsState(initial = initMaxFavRows)
+            val maxRows by repo.maxRowsFlow.collectAsState(initial = initMaxRows)
 
-            val favorites by repo.favoritesFlow.collectAsState(initial = emptyList())
+            val favorites by repo.favoritesFlow.collectAsState(initial = initFavorites)
 
-            val stationNameState by repo.effectiveStationName.collectAsState(initial = context.getString(R.string.widget_loading))
+            val stationNameState by repo.effectiveStationName.collectAsState(initial = initStationName)
             val stationName = stationNameState
-            val activeFavUniqueId by repo.activeFavoriteUniqueId.collectAsState(initial = null)
+            val activeFavUniqueId by repo.activeFavoriteUniqueId.collectAsState(initial = initActiveFavUniqueId)
 
-            val tabState by filters.getTabStateFlow(stationId).collectAsState(initial = TransportFilter.ALL)
-            val platformState by filters.getPlatformStateFlow(stationId).collectAsState(initial = null)
-            val gpsModeActive by session.getGpsModeFlow().collectAsState(initial = false)
-            val timeDisplayMode by session.getTimeDisplayModeFlow().collectAsState(initial = "MIN")
-            val lastTickTs by session.lastTickTsFlow().collectAsState(initial = 0L)
+            val tabStateFlow = remember(stationId) { filters.getTabStateFlow(stationId) }
+            val platformStateFlow = remember(stationId) { filters.getPlatformStateFlow(stationId) }
+            val cachedJsonFlow = remember(stationId) { cache.getDeparturesJsonFlow(stationId) }
+            val lastUpdatedFlow = remember(stationId) { cache.getLastUpdatedFlow(stationId) }
 
-            val cachedJson by cache.getDeparturesJsonFlow(stationId).collectAsState(initial = "[]")
-            val lastUpdated by cache.getLastUpdatedFlow(stationId).collectAsState(initial = "")
+            val tabState by tabStateFlow.collectAsState(initial = initTabState)
+            val platformState by platformStateFlow.collectAsState(initial = initPlatformState)
+            val gpsModeActive by gpsModeFlow.collectAsState(initial = initGpsMode)
+            val timeDisplayMode by timeDisplayModeFlow.collectAsState(initial = initTimeDisplayMode)
+            val lastTickTs by lastTickTsFlow.collectAsState(initial = initLastTickTs)
 
-            val errorState by session.getErrorStateFlow().collectAsState(initial = "")
-            val isRefreshing by session.isRefreshingFlow().collectAsState(initial = false)
+            val cachedJson by cachedJsonFlow.collectAsState(initial = initCachedJson)
+            val lastUpdated by lastUpdatedFlow.collectAsState(initial = initLastUpdated)
 
-            val pickerMode by session.pickerModeFlow().collectAsState(initial = false)
-            val platformPickerOpen by session.platformPickerOpenFlow().collectAsState(initial = false)
-            val pickerCandidatesJson by session.pickerCandidatesFlow().collectAsState(initial = null)
-            val pickerFilterOverride by session.pickerFilterOverrideFlow().collectAsState(initial = null)
-            val pickerPrevFilter by session.pickerPrevFilterFlow().collectAsState(initial = null)
-            val transportFilters by repo.transportTypesFlow.collectAsState(initial = setOf("Stadtbahn", "Bus", "S-Bahn"))
-            val ignoredMessages by repo.ignoredMessagesFlow.collectAsState(initial = emptySet())
-            val favoritesHeight by repo.favoritesHeightFlow.collectAsState(initial = "STANDARD")
-            val filterHeight by repo.filterHeightFlow.collectAsState(initial = "STANDARD")
-            val groupDepartures by repo.groupDeparturesFlow.collectAsState(initial = true)
-            val maxGroupedDepartures by repo.maxGroupedDeparturesFlow.collectAsState(initial = 2)
-            val groupedFontSize by repo.groupedFontSizeFlow.collectAsState(initial = "STANDARD")
-            val countdownFormat by repo.countdownFormatFlow.collectAsState(initial = TimeFormat.DEFAULT_COUNTDOWN)
-            val clockFormat by repo.clockFormatFlow.collectAsState(initial = TimeFormat.DEFAULT_CLOCK)
+            val errorState by errorStateFlow.collectAsState(initial = initErrorState)
+            val isRefreshing by isRefreshingFlow.collectAsState(initial = initIsRefreshing)
 
-            val departures: List<DepartureItem> = try {
-                val list: List<DepartureItem> = gson.fromJson(cachedJson, TypeToken.getParameterized(List::class.java, DepartureItem::class.java).type)
-                list
-            } catch (e: Exception) {
-                emptyList()
+            val pickerMode by pickerModeFlow.collectAsState(initial = initPickerMode)
+            val platformPickerOpen by platformPickerOpenFlow.collectAsState(initial = initPlatformPickerOpen)
+            val pickerCandidatesJson by pickerCandidatesFlow.collectAsState(initial = initPickerCandidates)
+            val pickerFilterOverride by pickerFilterOverrideFlow.collectAsState(initial = initPickerFilterOverride)
+            val pickerPrevFilter by pickerPrevFilterFlow.collectAsState(initial = initPickerPrevFilter)
+            val transportFilters by repo.transportTypesFlow.collectAsState(initial = initTransportFilters)
+            val ignoredMessages by repo.ignoredMessagesFlow.collectAsState(initial = initIgnoredMessages)
+            val favoritesHeight by repo.favoritesHeightFlow.collectAsState(initial = initFavoritesHeight)
+            val filterHeight by repo.filterHeightFlow.collectAsState(initial = initFilterHeight)
+            val groupDepartures by repo.groupDeparturesFlow.collectAsState(initial = initGroupDepartures)
+            val maxGroupedDepartures by repo.maxGroupedDeparturesFlow.collectAsState(initial = initMaxGroupedDepartures)
+            val groupedFontSize by repo.groupedFontSizeFlow.collectAsState(initial = initGroupedFontSize)
+            val countdownFormat by repo.countdownFormatFlow.collectAsState(initial = initCountdownFormat)
+            val clockFormat by repo.clockFormatFlow.collectAsState(initial = initClockFormat)
+
+            // Nur neu parsen, wenn sich das JSON geändert hat (nicht bei jedem Tick/Toggle).
+            val departures: List<DepartureItem> = remember(cachedJson) {
+                try {
+                    gson.fromJson<List<DepartureItem>>(cachedJson, TypeToken.getParameterized(List::class.java, DepartureItem::class.java).type)
+                        ?: emptyList()
+                } catch (e: Exception) {
+                    emptyList()
+                }
+            }
+
+            androidx.compose.runtime.DisposableEffect(Unit) {
+                activeCompositions.incrementAndGet()
+                onDispose { activeCompositions.decrementAndGet() }
             }
 
             // Alle Events aller Linien zu einzelnen Abfahrtszeilen aufkläppen und nach Echtzeit sortieren
@@ -517,7 +599,7 @@ class DeparturesWidget : GlanceAppWidget() {
                             .fillMaxSize()
                             .clickable(actionRunCallback<RefreshAction>(
                                 actionParametersOf(RefreshAction.KEY_FORCE to true)
-                            )),
+                            ), R.drawable.widget_press_instant),
                         contentAlignment = Alignment.Center
                     ) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -551,7 +633,7 @@ class DeparturesWidget : GlanceAppWidget() {
                         modifier = GlanceModifier
                             .fillMaxHeight()
                             .width(80.dp)
-                            .clickable(actionRunCallback<ToggleTimeDisplayAction>())
+                            .clickable(actionRunCallback<ToggleTimeDisplayAction>(), R.drawable.widget_press_instant)
                     ) {}
                 }
             }
@@ -630,7 +712,7 @@ class DeparturesWidget : GlanceAppWidget() {
                     provider = ImageProvider(R.drawable.ic_widget_close),
                     contentDescription = context.getString(R.string.widget_picker_close),
                     modifier = GlanceModifier.size(24.dp)
-                        .clickable(actionRunCallback<ClosePickerAction>()),
+                        .clickable(actionRunCallback<ClosePickerAction>(), R.drawable.widget_press_instant),
                     colorFilter = ColorFilter.tint(ColorProvider(UestraColors.TextSub))
                 )
             }
@@ -647,7 +729,7 @@ class DeparturesWidget : GlanceAppWidget() {
                         .padding(bottom = 2.dp)
                         .clickable(actionRunCallback<SetPickerFilterAction>(
                             actionParametersOf(SetPickerFilterAction.KEY_FILTER to prevFilter)
-                        )),
+                        ), R.drawable.widget_press_instant),
                     style = TextStyle(color = ColorProvider(UestraColors.TextSub), fontSize = 12.sp),
                     maxLines = 1
                 )
@@ -657,7 +739,7 @@ class DeparturesWidget : GlanceAppWidget() {
             Row(
                 modifier = GlanceModifier.fillMaxWidth()
                     .padding(vertical = 8.dp)
-                    .clickable(actionRunCallback<EnableAutoFollowAction>()),
+                    .clickable(actionRunCallback<EnableAutoFollowAction>(), R.drawable.widget_press_instant),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Image(
@@ -700,8 +782,7 @@ class DeparturesWidget : GlanceAppWidget() {
                                                 PickCandidateAction.KEY_STOP_NAME to c.name,
                                                 PickCandidateAction.KEY_STOP_TYPES to c.transportTypes.joinToString(",")
                                             )
-                                        )
-                                    ),
+                                        ), R.drawable.widget_press_instant),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
@@ -779,7 +860,7 @@ class DeparturesWidget : GlanceAppWidget() {
                 Box(
                     modifier = GlanceModifier
                         .size(36.dp)
-                        .clickable(actionStartActivity(intent)),
+                        .clickable(actionStartActivity(intent), R.drawable.widget_press_instant),
                     contentAlignment = Alignment.Center
                 ) {
                     Image(
@@ -802,7 +883,7 @@ class DeparturesWidget : GlanceAppWidget() {
                 Box(
                     modifier = GlanceModifier
                         .size(36.dp)
-                        .clickable(actionStartActivity(filterIntent)),
+                        .clickable(actionStartActivity(filterIntent), R.drawable.widget_press_instant),
                     contentAlignment = Alignment.Center
                 ) {
                     Image(
@@ -829,7 +910,7 @@ class DeparturesWidget : GlanceAppWidget() {
                     fontWeight = FontWeight.Bold
                 ),
                 maxLines = 1,
-                modifier = GlanceModifier.defaultWeight().clickable(actionRunCallback<ChangeStationAction>())
+                modifier = GlanceModifier.defaultWeight().clickable(actionRunCallback<ChangeStationAction>(), R.drawable.widget_press_instant)
             )
             
             val gpsIconColor = if (gpsModeActive) UestraColors.GpsBlue else Color.Gray
@@ -837,37 +918,33 @@ class DeparturesWidget : GlanceAppWidget() {
             Image(
                 provider = ImageProvider(android.R.drawable.ic_menu_mylocation),
                 contentDescription = context.getString(R.string.widget_header_gps_nearest),
-                modifier = GlanceModifier.padding(end = 8.dp).clickable(actionRunCallback<OpenPickerAction>()),
+                modifier = GlanceModifier.padding(end = 8.dp).clickable(actionRunCallback<OpenPickerAction>(), R.drawable.widget_press_instant),
                 colorFilter = ColorFilter.tint(ColorProvider(gpsIconColor))
             )
 
-            if (isRefreshing) {
-                // Klickbare Umhüllung: falls der isRefreshing-Flag aus irgendeinem
-                // Grund hängen bleibt (z.B. Coroutine-Kill), bleibt ein Force-Refresh
-                // per Fingertipp erreichbar. Die 15-s-TTL in RefreshState greift dann
-                // beim nächsten triggerUpdate.
-                Box(
-                    modifier = GlanceModifier
-                        .size(40.dp)
-                        .clickable(actionRunCallback<RefreshAction>(
-                            actionParametersOf(RefreshAction.KEY_FORCE to true)
-                        )),
-                    contentAlignment = Alignment.Center
-                ) {
+            // Feste 40-dp-Box für Refresh-Symbol UND Spinner: sonst springt beim Wechsel
+            // (Symbol in Eigengröße ↔ 40-dp-Spinner-Box) das Header-Layout.
+            // Auch der Spinner bleibt klickbar: ein Force-Refresh bricht einen laufenden ab.
+            Box(
+                modifier = GlanceModifier
+                    .size(40.dp)
+                    .clickable(actionRunCallback<RefreshAction>(
+                        actionParametersOf(RefreshAction.KEY_FORCE to true)
+                    ), R.drawable.widget_press_instant),
+                contentAlignment = Alignment.Center
+            ) {
+                if (isRefreshing) {
                     CircularProgressIndicator(
                         color = ColorProvider(UestraColors.GpsBlue),
                         modifier = GlanceModifier.size(24.dp)
                     )
+                } else {
+                    Image(
+                        provider = ImageProvider(android.R.drawable.ic_popup_sync),
+                        contentDescription = context.getString(R.string.widget_header_refresh),
+                        colorFilter = ColorFilter.tint(ColorProvider(Color.Gray))
+                    )
                 }
-            } else {
-                Image(
-                    provider = ImageProvider(android.R.drawable.ic_popup_sync),
-                    contentDescription = context.getString(R.string.widget_header_refresh),
-                    modifier = GlanceModifier.clickable(actionRunCallback<RefreshAction>(
-                        actionParametersOf(RefreshAction.KEY_FORCE to true)
-                    )),
-                    colorFilter = ColorFilter.tint(ColorProvider(Color.Gray))
-                )
             }
         }
     }
@@ -918,7 +995,7 @@ class DeparturesWidget : GlanceAppWidget() {
                                 .background(ColorProvider(bgColor))
                                 .clickable(actionRunCallback<ChangeStationAction>(
                                     actionParametersOf(ChangeStationAction.KEY_TARGET_INDEX to i)
-                                )),
+                                ), R.drawable.widget_press_instant),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
@@ -946,7 +1023,7 @@ class DeparturesWidget : GlanceAppWidget() {
                                 .background(ColorProvider(bgColor))
                                 .clickable(actionRunCallback<ChangeStationAction>(
                                     actionParametersOf(ChangeStationAction.KEY_CYCLE_REMAINING to true)
-                                )),
+                                ), R.drawable.widget_press_instant),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
@@ -980,7 +1057,7 @@ class DeparturesWidget : GlanceAppWidget() {
             modifier = GlanceModifier
                 .padding(horizontal = 4.dp, vertical = 2.dp)
                 .background(ColorProvider(bgColor))
-                .clickable(actionRunCallback<ChangeTabAction>()),
+                .clickable(actionRunCallback<ChangeTabAction>(), R.drawable.widget_press_instant),
             contentAlignment = Alignment.Center
         ) {
             Text(
@@ -1190,7 +1267,7 @@ class DeparturesWidget : GlanceAppWidget() {
                 .height(height)
                 .cornerRadius(6.dp)
                 .background(ColorProvider(if (isActive) bg else bg.copy(alpha = 0.35f)))
-                .clickable(actionRunCallback<ChangePlatformAction>(actionParametersOf(ChangePlatformAction.KEY_PLATFORM to p.id)))
+                .clickable(actionRunCallback<ChangePlatformAction>(actionParametersOf(ChangePlatformAction.KEY_PLATFORM to p.id)), R.drawable.widget_press_instant)
                 .padding(horizontal = PLATFORM_CHIP_PADDING_DP.dp),
             contentAlignment = Alignment.Center
         ) {
@@ -1212,7 +1289,7 @@ class DeparturesWidget : GlanceAppWidget() {
                 .height(height)
                 .cornerRadius(6.dp)
                 .background(ColorProvider(UestraColors.SegmentInactive))
-                .clickable(actionRunCallback<OpenPlatformPickerAction>()),
+                .clickable(actionRunCallback<OpenPlatformPickerAction>(), R.drawable.widget_press_instant),
             contentAlignment = Alignment.Center
         ) {
             Text(
@@ -1236,7 +1313,7 @@ class DeparturesWidget : GlanceAppWidget() {
                 .height(height)
                 .cornerRadius(6.dp)
                 .background(ColorProvider(bg))
-                .clickable(actionRunCallback<OpenPlatformPickerAction>())
+                .clickable(actionRunCallback<OpenPlatformPickerAction>(), R.drawable.widget_press_instant)
                 .padding(horizontal = 10.dp),
             contentAlignment = Alignment.Center
         ) {
@@ -1266,7 +1343,7 @@ class DeparturesWidget : GlanceAppWidget() {
                     provider = ImageProvider(R.drawable.ic_widget_close),
                     contentDescription = context.getString(R.string.widget_picker_close),
                     modifier = GlanceModifier.size(28.dp).padding(2.dp)
-                        .clickable(actionRunCallback<ClosePlatformPickerAction>()),
+                        .clickable(actionRunCallback<ClosePlatformPickerAction>(), R.drawable.widget_press_instant),
                     colorFilter = ColorFilter.tint(ColorProvider(UestraColors.TextSub))
                 )
             }
@@ -1306,7 +1383,7 @@ class DeparturesWidget : GlanceAppWidget() {
                     .height(60.dp)
                     .cornerRadius(8.dp)
                     .background(ColorProvider(if (isActive) UestraColors.TealSurface else UestraColors.SegmentInactive))
-                    .clickable(actionRunCallback<PickPlatformAction>(actionParametersOf(PickPlatformAction.KEY_PLATFORM to platformId)))
+                    .clickable(actionRunCallback<PickPlatformAction>(actionParametersOf(PickPlatformAction.KEY_PLATFORM to platformId)), R.drawable.widget_press_instant)
                     .padding(horizontal = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -1348,7 +1425,7 @@ class DeparturesWidget : GlanceAppWidget() {
             modifier = GlanceModifier
                 .cornerRadius(6.dp)
                 .background(ColorProvider(bgColor))
-                .clickable(onClick())
+                .clickable(onClick(), R.drawable.widget_press_instant)
                 .padding(horizontal = 6.dp, vertical = vertPadding),
             contentAlignment = Alignment.Center
         ) {
@@ -1398,7 +1475,7 @@ class DeparturesWidget : GlanceAppWidget() {
             Row(
                 modifier = GlanceModifier
                     .cornerRadius(6.dp)
-                    .clickable(actionStartActivity(openAppIntent))
+                    .clickable(actionStartActivity(openAppIntent), R.drawable.widget_press_instant)
                     .padding(start = 6.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {

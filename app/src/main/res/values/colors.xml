@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="ic_launcher_background">#FF121212</color>
+    <!-- Halbtransparentes Weiß für die sofortige Druck-Hervorhebung im Widget -->
+    <color name="widget_press_highlight">#33FFFFFF</color>
 </resources>

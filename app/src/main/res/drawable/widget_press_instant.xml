@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Sofortige Druck-Hervorhebung ohne Ripple-Animation (Zeit-Spalte im Widget). -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:enterFadeDuration="0"
+    android:exitFadeDuration="0">
+    <item android:state_pressed="true" android:drawable="@color/widget_press_highlight" />
+    <item android:drawable="@android:color/transparent" />
+</selector>
