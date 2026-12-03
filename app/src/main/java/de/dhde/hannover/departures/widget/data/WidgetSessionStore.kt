@@ -19,6 +19,8 @@ class WidgetSessionStore(private val context: Context) {
         private val PICKER_CANDIDATES = stringPreferencesKey("picker_candidates_json")
         private val PICKER_OPENED_AT = longPreferencesKey("picker_opened_at")
         private val PICKER_FILTER_OVERRIDE = stringPreferencesKey("picker_filter_override")
+        /** Bus/Tram-Filter der aktiven Station beim Picker-Öffnen (für die Hinweiszeile), sonst leer. */
+        private val PICKER_PREV_FILTER = stringPreferencesKey("picker_prev_filter")
         private val PICKER_LOC_LAT = doublePreferencesKey("picker_loc_lat")
         private val PICKER_LOC_LON = doublePreferencesKey("picker_loc_lon")
         private val LAST_GPS_TICK_TS = longPreferencesKey("last_gps_tick_ts")
@@ -134,6 +136,15 @@ class WidgetSessionStore(private val context: Context) {
         }
     }
 
+    fun pickerPrevFilterFlow(): Flow<String?> =
+        context.cacheDataStore.data.map { it[PICKER_PREV_FILTER] }
+
+    suspend fun setPickerPrevFilter(value: String?) {
+        context.cacheDataStore.edit { prefs ->
+            if (value == null) prefs.remove(PICKER_PREV_FILTER) else prefs[PICKER_PREV_FILTER] = value
+        }
+    }
+
     suspend fun setPickerLocation(lat: Double?, lon: Double?) {
         context.cacheDataStore.edit { prefs ->
             if (lat == null || lon == null) {
@@ -170,6 +181,7 @@ class WidgetSessionStore(private val context: Context) {
             prefs[PICKER_MODE] = false
             prefs.remove(PICKER_CANDIDATES)
             prefs.remove(PICKER_FILTER_OVERRIDE)
+            prefs.remove(PICKER_PREV_FILTER)
             prefs.remove(PICKER_LOC_LAT); prefs.remove(PICKER_LOC_LON)
             // PICKER_OPENED_AT bleibt drin, aber picker_mode=false verhindert Wirkung
         }

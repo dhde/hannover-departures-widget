@@ -12,4 +12,8 @@
     <string name="common_line_colon">Лінія %1$s:</string>
     <string name="common_time_now">зараз</string>
     <string name="common_time_gone">поїхав?</string>
+    <!-- Picker: vom Stationsfilter übernommener Bus/Bahn-Filter wurde aufgehoben -->
+    <string name="common_picker_filter_cleared_bus">Фільтр «Автобус» знято – торкніться, щоб показати лише автобуси</string>
+    <string name="common_picker_filter_cleared_tram">Фільтр «Трамвай» знято – торкніться, щоб показати лише трамваї</string>
+    <string name="common_no_messages_lines">Немає повідомлень для цих ліній</string>
 </resources>

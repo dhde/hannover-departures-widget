@@ -12,4 +12,8 @@
     <string name="common_line_colon">Line %1$s:</string>
     <string name="common_time_now">now</string>
     <string name="common_time_gone">gone?</string>
+    <!-- Picker: vom Stationsfilter übernommener Bus/Bahn-Filter wurde aufgehoben -->
+    <string name="common_picker_filter_cleared_bus">“Bus” filter cleared – tap for bus only</string>
+    <string name="common_picker_filter_cleared_tram">“Tram” filter cleared – tap for tram only</string>
+    <string name="common_no_messages_lines">No messages for these lines</string>
 </resources>

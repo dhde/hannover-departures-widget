@@ -320,6 +320,7 @@ class DeparturesWidget : GlanceAppWidget() {
             val platformPickerOpen by session.platformPickerOpenFlow().collectAsState(initial = false)
             val pickerCandidatesJson by session.pickerCandidatesFlow().collectAsState(initial = null)
             val pickerFilterOverride by session.pickerFilterOverrideFlow().collectAsState(initial = null)
+            val pickerPrevFilter by session.pickerPrevFilterFlow().collectAsState(initial = null)
             val transportFilters by repo.transportTypesFlow.collectAsState(initial = setOf("Stadtbahn", "Bus", "S-Bahn"))
             val ignoredMessages by repo.ignoredMessagesFlow.collectAsState(initial = emptySet())
             val favoritesHeight by repo.favoritesHeightFlow.collectAsState(initial = "STANDARD")
@@ -399,7 +400,8 @@ class DeparturesWidget : GlanceAppWidget() {
                 pickerMode       = pickerMode,
                 platformPickerOpen = platformPickerOpen,
                 pickerCandidatesJson = pickerCandidatesJson,
-                pickerFilterOverride = pickerFilterOverride
+                pickerFilterOverride = pickerFilterOverride,
+                pickerPrevFilter = pickerPrevFilter
             )
           }
         }
@@ -436,7 +438,8 @@ class DeparturesWidget : GlanceAppWidget() {
         pickerMode: Boolean = false,
         platformPickerOpen: Boolean = false,
         pickerCandidatesJson: String? = null,
-        pickerFilterOverride: String? = null
+        pickerFilterOverride: String? = null,
+        pickerPrevFilter: String? = null
     ) {
         val context = LocalContext.current
         val visible = visibleDepartures(
@@ -453,7 +456,8 @@ class DeparturesWidget : GlanceAppWidget() {
                 PickerLayout(
                     candidatesJson = pickerCandidatesJson,
                     filterOverride = pickerFilterOverride,
-                    globalFilter = tabState
+                    globalFilter = tabState,
+                    prevFilter = pickerPrevFilter
                 )
             } else if (platformPickerOpen && visible.platforms.size >= 2) {
                 PlatformPickerLayout(visible.platforms, visible.activePlatform)
@@ -559,7 +563,8 @@ class DeparturesWidget : GlanceAppWidget() {
     private fun PickerLayout(
         candidatesJson: String?,
         filterOverride: String?,
-        globalFilter: TransportFilter
+        globalFilter: TransportFilter,
+        prevFilter: String? = null
     ) {
         val context = LocalContext.current
         val candidates: List<StopCandidate> = if (candidatesJson.isNullOrBlank()) {
@@ -626,6 +631,24 @@ class DeparturesWidget : GlanceAppWidget() {
                 )
             }
 
+            // Hinweis: Der Bus/Bahn-Filter der aktiven Station gilt im Picker nicht mehr.
+            // Nur solange „Alle" aktiv ist; Tipp schaltet den alten Filter wieder ein.
+            if (effectiveFilter == TransportFilter.ALL && (prevFilter == "BUS" || prevFilter == "TRAM")) {
+                Text(
+                    text = context.getString(
+                        if (prevFilter == "BUS") R.string.common_picker_filter_cleared_bus
+                        else R.string.common_picker_filter_cleared_tram
+                    ),
+                    modifier = GlanceModifier.fillMaxWidth()
+                        .padding(bottom = 2.dp)
+                        .clickable(actionRunCallback<SetPickerFilterAction>(
+                            actionParametersOf(SetPickerFilterAction.KEY_FILTER to prevFilter)
+                        )),
+                    style = TextStyle(color = ColorProvider(UestraColors.TextSub), fontSize = 12.sp),
+                    maxLines = 1
+                )
+            }
+
             // Auto-Folgen-Row — immer sichtbar, auch bei leeren Kandidaten
             Row(
                 modifier = GlanceModifier.fillMaxWidth()
@@ -670,7 +693,8 @@ class DeparturesWidget : GlanceAppWidget() {
                                         actionRunCallback<PickCandidateAction>(
                                             actionParametersOf(
                                                 PickCandidateAction.KEY_STOP_ID to c.stopId,
-                                                PickCandidateAction.KEY_STOP_NAME to c.name
+                                                PickCandidateAction.KEY_STOP_NAME to c.name,
+                                                PickCandidateAction.KEY_STOP_TYPES to c.transportTypes.joinToString(",")
                                             )
                                         )
                                     ),
