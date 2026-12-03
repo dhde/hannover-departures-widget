@@ -48,6 +48,21 @@ class RefreshAction : ActionCallback {
     companion object {
         val KEY_FORCE = ActionParameters.Key<Boolean>("force")
 
+        /**
+         * Laufender Refresh dieses Prozesses. Ersetzt den früheren reinen DataStore-Guard
+         * (isRefreshing + 15-s-TTL): Der blockierte bis zu 15 s JEDEN neuen Refresh – auch
+         * den Force-Tipp auf den Spinner und den Abruf nach Stations-/Steigwechsel.
+         * Jetzt gilt: neuester Auftrag gewinnt, ein laufender wird abgebrochen.
+         */
+        private val refreshLock = Any()
+        private var refreshJob: Job? = null
+        private var refreshStationId: String? = null
+        private val refreshGen = java.util.concurrent.atomic.AtomicLong()
+
+        private fun runningRefresh(): Pair<Job, String?>? = synchronized(refreshLock) {
+            refreshJob?.takeIf { it.isActive }?.let { it to refreshStationId }
+        }
+
         /** Zentraler Auslöser für Updates, um Kaskaden zu vermeiden */
         suspend fun triggerUpdate(context: Context, isForce: Boolean = false) {
             val repo = FavoritesRepository(context)
@@ -57,11 +72,17 @@ class RefreshAction : ActionCallback {
             // 1. WICHTIG: UI sofort updaten (z.B. für Tab-Wechsel)
             // Auch wenn wir danach den Netzwerkabruf überspringen,
             // ist die Klick-Aktion (wie Tab-Wechsel) dann schon sichtbar.
-            DeparturesWidget().updateAll(context)
+            DeparturesWidget.updateIfIdle(context)
 
-            // Falls bereits ein Refresh läuft, brechen wir hier ab,
-            // um den DataStore nicht zu überlasten.
-            if (session.isRefreshing()) return
+            // Läuft schon ein Refresh für dieselbe Station und ist das kein Force → nichts tun
+            // (Ticker/Screen-On sollen nicht spammen). Vor dem GPS-Fix prüfen, der kostet bis zu 4 s.
+            if (!isForce) {
+                val running = runningRefresh()
+                if (running != null && running.second == repo.getActiveStationIdNow()) {
+                    de.dhde.hannover.departures.widget.debug.DebugLog.log("refresh skipped: already running for ${running.second}")
+                    return
+                }
+            }
 
             if (session.isGpsModeActive()) {
                 findAndSetActiveNearestStation(context)
@@ -76,72 +97,103 @@ class RefreshAction : ActionCallback {
 
             // Drosselung: Nur alle 60s anfragen, außer bei manuellem Force
             de.dhde.hannover.departures.widget.debug.DebugLog.log("stationId=$stationId secondsOld=$secondsOld willFetch=${isForce || secondsOld >= 60}")
-            if (isForce || secondsOld >= 60) {
-                session.setRefreshing(true)
-                // Alten Fehler sofort löschen: er wird nur gesetzt, wenn DIESER neue
-                // Versuch tatsächlich scheitert. Verhindert, dass ein stale
-                // "Verbindung fehlgeschlagen" neben frischen Daten stehen bleibt.
-                session.setErrorState("")
-                cache.updateRefreshTime(stationId)
-                DeparturesWidget().updateAll(context)
+            if (!(isForce || secondsOld >= 60)) return
 
-                try {
-                    // Wir führen den Netzwerk-Check in einem begrenzten Zeitfenster aus
-                    val success = kotlinx.coroutines.withTimeoutOrNull(10000) {
-                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                            // Gewählter Steig → zusätzliche Steig-Abfrage für die volle Abfahrtsliste (siehe fetchDepartures).
-                            val platformId = FilterStateStore(context).getPlatformState(stationId)
-                            de.dhde.hannover.departures.widget.debug.DebugLog.log("fetchDepartures stationId=$stationId platform=$platformId")
-                            val departures = fetchDepartures(context, stationId, platformId)
-                            de.dhde.hannover.departures.widget.debug.DebugLog.log("response received: departuresSize=${departures?.size}")
-                            if (departures != null) {
-                                cache.saveDepartures(stationId, Gson().toJson(departures))
-                                session.setErrorState("")
+            // Ab hier wird geholt: einen evtl. noch laufenden (alten/anderen) Refresh abbrechen.
+            runningRefresh()?.let { (job, oldStation) ->
+                de.dhde.hannover.departures.widget.debug.DebugLog.log("refresh: cancel running refresh for $oldStation, start $stationId")
+                job.cancel()
+            }
 
-                                // Extract and track messages (keyed by stable id)
-                                val msgMap = mutableMapOf<String, TrackedMessage>()
-                                departures.forEach { dep ->
-                                    val types = mutableSetOf<String>()
-                                    if (dep.isBus) types.add("Bus")
-                                    if (dep.isTram) types.add("Stadtbahn")
-                                    if (dep.isSBahn) types.add("S-Bahn")
-                                    if (dep.isDB) types.add("DB")
-                                    if (dep.isFernbus) types.add("Fernbus")
+            coroutineScope {
+                val gen = refreshGen.incrementAndGet()
+                val job = launch { fetchAndStore(context, stationId, gen) }
+                synchronized(refreshLock) {
+                    refreshJob = job
+                    refreshStationId = stationId
+                }
+                job.join()
+            }
+        }
 
-                                    dep.messageItems.forEach { mi ->
-                                        val existing = msgMap[mi.id]
-                                        msgMap[mi.id] = TrackedMessage(
-                                            id = mi.id,
-                                            content = mi.content,
-                                            startMillis = mi.startMillis,
-                                            transportTypes = (existing?.transportTypes ?: emptySet()) + types
-                                        )
-                                    }
+        private suspend fun fetchAndStore(context: Context, stationId: String, gen: Long) {
+            val repo = FavoritesRepository(context)
+            val cache = DeparturesCache(context)
+            val session = WidgetSessionStore(context)
+            val startMs = System.currentTimeMillis()
+            // Alten Fehler sofort löschen (im selben Schreibvorgang wie das Flag): er wird
+            // nur gesetzt, wenn DIESER neue Versuch tatsächlich scheitert.
+            session.startRefreshing()
+            cache.updateRefreshTime(stationId)
+            DeparturesWidget.updateIfIdle(context)
+
+            try {
+                // Wir führen den Netzwerk-Check in einem begrenzten Zeitfenster aus
+                val success = kotlinx.coroutines.withTimeoutOrNull(10000) {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        // Gewählter Steig → zusätzliche Steig-Abfrage für die volle Abfahrtsliste (siehe fetchDepartures).
+                        val platformId = FilterStateStore(context).getPlatformState(stationId)
+                        de.dhde.hannover.departures.widget.debug.DebugLog.log("fetchDepartures stationId=$stationId platform=$platformId")
+                        val departures = fetchDepartures(context, stationId, platformId)
+                        de.dhde.hannover.departures.widget.debug.DebugLog.log("response received: departuresSize=${departures?.size}")
+                        if (departures != null) {
+                            cache.saveDepartures(stationId, Gson().toJson(departures))
+
+                            // Extract and track messages (keyed by stable id)
+                            val msgMap = mutableMapOf<String, TrackedMessage>()
+                            departures.forEach { dep ->
+                                val types = mutableSetOf<String>()
+                                if (dep.isBus) types.add("Bus")
+                                if (dep.isTram) types.add("Stadtbahn")
+                                if (dep.isSBahn) types.add("S-Bahn")
+                                if (dep.isDB) types.add("DB")
+                                if (dep.isFernbus) types.add("Fernbus")
+
+                                dep.messageItems.forEach { mi ->
+                                    val existing = msgMap[mi.id]
+                                    msgMap[mi.id] = TrackedMessage(
+                                        id = mi.id,
+                                        content = mi.content,
+                                        startMillis = mi.startMillis,
+                                        transportTypes = (existing?.transportTypes ?: emptySet()) + types
+                                    )
                                 }
-                                if (msgMap.isNotEmpty()) {
-                                    repo.trackMessages(msgMap.values.toList())
-                                }
-
-                                true // Signal success
-                            } else {
-                                false
                             }
+                            if (msgMap.isNotEmpty()) {
+                                repo.trackMessages(msgMap.values.toList())
+                            }
+
+                            true // Signal success
+                        } else {
+                            false
                         }
                     }
-                    if (success == null) {
-                        session.setErrorState(de.dhde.hannover.departures.widget.data.AppLocale.wrap(context).getString(R.string.widget_error_timeout)) // Timeout
+                }
+                if (success == null && gen == refreshGen.get()) {
+                    session.setErrorState(de.dhde.hannover.departures.widget.data.AppLocale.wrap(context).getString(R.string.widget_error_timeout)) // Timeout
+                }
+            } catch (e: CancellationException) {
+                // Glance kann den ActionCallback-Scope bei Widget-Rerender killen.
+                // Das ist KEIN Netzwerkfehler — nicht als solcher anzeigen, nur
+                // Cancellation-Kontrakt einhalten und weiterreichen.
+                throw e
+            } catch (e: Exception) {
+                e.printStackTrace()
+                if (gen == refreshGen.get()) session.setErrorState(de.dhde.hannover.departures.widget.data.AppLocale.wrap(context).getString(R.string.widget_error_connection))
+            } finally {
+                // NonCancellable: wurde der Scope abgebrochen (Glance-Kill oder neuer Refresh),
+                // würde jeder suspend-Aufruf hier sofort werfen → Flag bliebe hängen und der
+                // Spinner drehte bis zur 15-s-TTL weiter.
+                withContext(NonCancellable) {
+                    // Nur der jüngste Refresh räumt das Flag ab – sonst würde ein abgebrochener
+                    // alter Refresh den Spinner des neuen ausschalten.
+                    if (gen == refreshGen.get()) {
+                        session.setRefreshing(false)
                     }
-                } catch (e: CancellationException) {
-                    // Glance kann den ActionCallback-Scope bei Widget-Rerender killen.
-                    // Das ist KEIN Netzwerkfehler — nicht als solcher anzeigen, nur
-                    // Cancellation-Kontrakt einhalten und weiterreichen.
-                    throw e
-                } catch (e: Exception) {
-                    e.printStackTrace()
-                    session.setErrorState(de.dhde.hannover.departures.widget.data.AppLocale.wrap(context).getString(R.string.widget_error_connection))
-                } finally {
-                    session.setRefreshing(false)
-                    DeparturesWidget().updateAll(context)
+                    de.dhde.hannover.departures.widget.debug.DebugLog.log(
+                        "refresh done: stationId=$stationId gen=$gen ${System.currentTimeMillis() - startMs}ms"
+                    )
+                    DeparturesWidget.updateIfIdle(context)
                 }
             }
         }
@@ -169,7 +221,6 @@ class ChangeTabAction : ActionCallback {
     ) {
         val targetTab = TransportFilter.fromStorage(parameters[KEY_TAB])
         val filters = FilterStateStore(context)
-        val session = WidgetSessionStore(context)
         val repo = FavoritesRepository(context)
         val stationId = repo.getActiveStationIdNow()
         val uniqueId = repo.getActiveFavoriteUniqueIdNow()
@@ -182,10 +233,8 @@ class ChangeTabAction : ActionCallback {
             repo.setFavoriteTransportFilter(uniqueId, newTab)
         }
 
-        // Sofortiges UI-Feedback für den Tab-Wechsel
-        DeparturesWidget().updateAll(context)
-
-        if (session.isGpsModeActive()) findAndSetActiveNearestStation(context)
+        // triggerUpdate zeichnet als Erstes neu (sofortiges Feedback) und bestimmt im
+        // GPS-Modus selbst die nächste Haltestelle – früher lief der GPS-Fix hier doppelt.
         RefreshAction.triggerUpdate(context)
     }
 }
@@ -265,9 +314,6 @@ class ChangePlatformAction : ActionCallback {
             repo.setFavoritePlatformFilter(uniqueId, newPlatform)
         }
 
-        // Sofortiges UI-Feedback für Steigwechsel
-        DeparturesWidget().updateAll(context)
-
         // force: neuer Steig braucht die eigene Steig-Abfrage (volle Abfahrtsliste), nicht den 60-s-Cache.
         RefreshAction.triggerUpdate(context, isForce = true)
     }
@@ -277,14 +323,14 @@ class ChangePlatformAction : ActionCallback {
 class OpenPlatformPickerAction : ActionCallback {
     override suspend fun onAction(context: Context, glanceId: GlanceId, parameters: ActionParameters) {
         WidgetSessionStore(context).setPlatformPickerOpen(true)
-        DeparturesWidget().updateAll(context)
+        DeparturesWidget.updateIfIdle(context)
     }
 }
 
 class ClosePlatformPickerAction : ActionCallback {
     override suspend fun onAction(context: Context, glanceId: GlanceId, parameters: ActionParameters) {
         WidgetSessionStore(context).setPlatformPickerOpen(false)
-        DeparturesWidget().updateAll(context)
+        DeparturesWidget.updateIfIdle(context)
     }
 }
 
@@ -302,7 +348,6 @@ class PickPlatformAction : ActionCallback {
         filters.setPlatformState(stationId, platform)
         repo.getActiveFavoriteUniqueIdNow()?.let { repo.setFavoritePlatformFilter(it, platform) }
         WidgetSessionStore(context).setPlatformPickerOpen(false)
-        DeparturesWidget().updateAll(context)
         // Neuer Steig → eigene Steig-Abfrage für die volle Abfahrtsliste.
         RefreshAction.triggerUpdate(context, isForce = true)
     }
@@ -323,8 +368,8 @@ class ToggleTimeDisplayAction : ActionCallback {
         if (autoRefresh) {
             RefreshAction.triggerUpdate(context)
         } else {
-            // Nur Widget-Redraw ohne API-Aufruf
-            DeparturesWidget().updateAll(context)
+            // Nur Widget-Redraw ohne API-Aufruf (laufende Session reagiert selbst auf den Flow)
+            DeparturesWidget.updateIfIdle(context)
         }
     }
 }
@@ -471,7 +516,6 @@ class OpenPickerAction : ActionCallback {
         )
 
         val candidates: List<StopCandidate> = if (loc != null) {
-            session.setPickerLocation(loc.latitude, loc.longitude)
             val allStops = stopsRepo.getAllStops()
             de.dhde.hannover.departures.widget.debug.DebugLog.log(
                 "[picker] finder: stopsInCache=${allStops.size} count=$count filter=ALL"
@@ -486,7 +530,6 @@ class OpenPickerAction : ActionCallback {
                 transportFilter = null
             )
         } else {
-            session.setPickerLocation(null, null)
             emptyList()
         }
 
@@ -495,21 +538,21 @@ class OpenPickerAction : ActionCallback {
         )
 
         val json = if (candidates.isEmpty()) null else Gson().toJson(candidates)
-        session.setPickerCandidatesJson(json)
-        session.setPickerFilterOverride("ALL")
-        session.setPickerPrevFilter(
-            when (globalFilter) {
+        session.openPicker(
+            lat = loc?.latitude, lon = loc?.longitude,
+            candidatesJson = json,
+            filterOverride = "ALL",
+            prevFilter = when (globalFilter) {
                 TransportFilter.BUS -> "BUS"
                 TransportFilter.TRAM -> "TRAM"
                 else -> null
-            }
+            },
+            openedAt = System.currentTimeMillis()
         )
-        session.setPickerOpenedAt(System.currentTimeMillis())
-        session.setPickerMode(true)
 
         PickerAutoCloseAlarm.schedule(context)
         PickerScreenOffCloser.arm(context)
-        DeparturesWidget().updateAll(context)
+        DeparturesWidget.updateIfIdle(context)
     }
 }
 
@@ -601,7 +644,7 @@ class SetPickerFilterAction : ActionCallback {
             )
         }
 
-        DeparturesWidget().updateAll(context)
+        DeparturesWidget.updateIfIdle(context)
     }
 }
 
@@ -631,6 +674,6 @@ class ClosePickerAction : ActionCallback {
         WidgetSessionStore(context).clearPickerState()
         PickerAutoCloseAlarm.cancel(context)
         PickerScreenOffCloser.disarm(context)
-        DeparturesWidget().updateAll(context)
+        DeparturesWidget.updateIfIdle(context)
     }
 }
