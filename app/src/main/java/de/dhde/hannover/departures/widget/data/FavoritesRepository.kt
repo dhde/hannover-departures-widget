@@ -495,3 +495,23 @@ fun filterMessages(messages: List<MsgItem>, ignored: Set<String>): List<MsgItem>
         legacyTexts.none { lc.contains(it) }
     }
 }
+
+/**
+ * Ausgeblendete Meldungen der gegebenen Abfahrten, pro Linie gruppiert (für das graue (i)).
+ * Gegenstück zu [filterMessages]: genau die Meldungen, die dort entfernt werden.
+ */
+fun hiddenMessagesByLine(
+    deps: List<de.dhde.hannover.departures.widget.api.FlatDeparture>,
+    ignored: Set<String>
+): List<de.dhde.hannover.departures.widget.api.LineMessages> {
+    if (ignored.isEmpty()) return emptyList()
+    return deps.groupBy { it.lineShort }
+        .map { (line, lineDeps) ->
+            val hidden = lineDeps.flatMap { dep ->
+                val visibleIds = filterMessages(dep.messages, ignored).map { it.id }.toSet()
+                dep.messages.filter { it.id !in visibleIds }
+            }.distinctBy { it.id }
+            de.dhde.hannover.departures.widget.api.LineMessages(line, hidden)
+        }
+        .filter { it.messages.isNotEmpty() }
+}

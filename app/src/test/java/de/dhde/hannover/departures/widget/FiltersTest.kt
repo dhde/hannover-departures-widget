@@ -3,6 +3,8 @@ package de.dhde.hannover.departures.widget
 import de.dhde.hannover.departures.widget.data.TransportFilter
 import de.dhde.hannover.departures.widget.api.MsgItem
 import de.dhde.hannover.departures.widget.data.filterMessages
+import de.dhde.hannover.departures.widget.data.hiddenMessagesByLine
+import de.dhde.hannover.departures.widget.api.LineMessages
 import de.dhde.hannover.departures.widget.data.PlatformOption
 import de.dhde.hannover.departures.widget.data.LineColor
 import de.dhde.hannover.departures.widget.data.lineColor
@@ -224,6 +226,40 @@ class FiltersTest {
         val result = filterMessages(msgs, setOf("aufzug defekt"))
         assertFalse(result.any { it.id == "ems-1" })
         assertTrue(result.any { it.id == "ems-2" })
+    }
+
+    private fun msgDep(line: String, vararg msgs: MsgItem) = dep(line, null, null).copy(messages = msgs.toList())
+
+    @Test
+    fun hiddenMessagesByLine_nothingIgnored_isEmpty() {
+        val deps = listOf(msgDep("3", MsgItem("ems-1", "Aufzug defekt")))
+        assertEquals(emptyList<LineMessages>(), hiddenMessagesByLine(deps, emptySet()))
+        assertEquals(emptyList<LineMessages>(), hiddenMessagesByLine(emptyList(), setOf("ems-1")))
+    }
+
+    @Test
+    fun hiddenMessagesByLine_groupsIgnoredPerLine_dedupedAndWithoutVisible() {
+        val m1 = MsgItem("ems-1", "Umleitung Garbsen")
+        val m2 = MsgItem("ems-2", "Aufzug defekt")
+        val m3 = MsgItem("ems-3", "Fahrt entfällt")
+        val deps = listOf(
+            msgDep("430", m1, m2),
+            msgDep("430", m1),       // gleiche Meldung an zweiter Abfahrt → nur einmal
+            msgDep("480", m3),       // nicht ausgeblendet → Linie fehlt
+        )
+        assertEquals(
+            listOf(LineMessages("430", listOf(m1, m2))),
+            hiddenMessagesByLine(deps, setOf("ems-1", "ems-2"))
+        )
+    }
+
+    @Test
+    fun hiddenMessagesByLine_includesLegacyTextIgnores() {
+        val m = MsgItem("ems-9", "Aufzug defekt am Bahnhof")
+        assertEquals(
+            listOf(LineMessages("3", listOf(m))),
+            hiddenMessagesByLine(listOf(msgDep("3", m)), setOf("aufzug defekt"))
+        )
     }
 
     @Test
