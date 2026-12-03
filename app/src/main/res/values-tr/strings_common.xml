@@ -12,4 +12,8 @@
     <string name="common_line_colon">Hat %1$s:</string>
     <string name="common_time_now">şimdi</string>
     <string name="common_time_gone">gitti mi?</string>
+    <!-- Picker: vom Stationsfilter übernommener Bus/Bahn-Filter wurde aufgehoben -->
+    <string name="common_picker_filter_cleared_bus">“Otobüs” filtresi kaldırıldı – yalnızca otobüs için dokunun</string>
+    <string name="common_picker_filter_cleared_tram">“Tramvay” filtresi kaldırıldı – yalnızca tramvay için dokunun</string>
+    <string name="common_no_messages_lines">Bu hatlar için duyuru yok</string>
 </resources>

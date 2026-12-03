@@ -192,7 +192,13 @@ class MainActivity : ComponentActivity() {
                                             fontSize = 16.sp,
                                             lineHeight = 24.sp
                                         )
-                                    } else if (data.groupedMsgs != null) {
+                                    } else if (data.groupedMsgs.isNullOrEmpty()) {
+                                        Text(
+                                            text = stringResource(R.string.common_no_messages_lines),
+                                            color = UestraColors.TextSub,
+                                            fontSize = 16.sp
+                                        )
+                                    } else {
                                         data.groupedMsgs.forEach { (line, lineMsgs) ->
                                             Text(
                                                 text = stringResource(R.string.common_line_colon, line),
@@ -387,7 +393,7 @@ fun DashboardScreen(repo: FavoritesRepository, onInfoClick: (InfoDialogData) -> 
     var showPickerSheet by remember { mutableStateOf(false) }
     var pickerCandidates by remember { mutableStateOf<List<StopCandidate>>(emptyList()) }
     var pickerLoading by remember { mutableStateOf(false) }
-    var pickerFilterOverride by remember { mutableStateOf(false) }
+    var pickerFilterOverride by remember { mutableStateOf(true) } // true = „Alle“ (Standard)
     var pickerError by remember { mutableStateOf<String?>(null) }
     var pickerLocation by remember { mutableStateOf<Pair<Double, Double>?>(null) }
     val pickerSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -413,12 +419,11 @@ fun DashboardScreen(repo: FavoritesRepository, onInfoClick: (InfoDialogData) -> 
                 } else {
                     pickerLocation = loc.latitude to loc.longitude
                     val count = repo.getNearestCountNow()
-                    val stationId = repo.getActiveStationIdNow()
-                    val filter = FilterStateStore(context).getTabState(stationId)
+                    // Picker startet ungefiltert (Tab-Filter der Station würde z. B. Bushalte verstecken).
                     val stops = StopsRepository(context).getAllStops()
                     pickerCandidates = NearestStationsFinder.findNearestStops(
                         stops = stops, userLat = loc.latitude, userLon = loc.longitude,
-                        count = count, transportFilter = filter
+                        count = count, transportFilter = null
                     )
                     if (pickerCandidates.isEmpty()) pickerError = resources.getString(R.string.main_picker_no_stations_nearby)
                 }
@@ -563,6 +568,9 @@ fun DashboardScreen(repo: FavoritesRepository, onInfoClick: (InfoDialogData) -> 
         messagesDeps.groupBy { it.lineShort }
             .map { (line, deps) -> LineMessages(line, deps.flatMap { it.messages }.distinctBy { it.id }) }
     } else emptyList()
+    // Für das graue (i): ausgeblendete Meldungen der sichtbaren Linien.
+    val hiddenMessagesList = if (hasMessages) emptyList()
+        else de.dhde.hannover.departures.widget.data.hiddenMessagesByLine(filtered, ignoredMessages)
 
     Column(
         modifier = Modifier.fillMaxSize().background(UestraColors.DarkBg)
@@ -609,14 +617,19 @@ fun DashboardScreen(repo: FavoritesRepository, onInfoClick: (InfoDialogData) -> 
                 isRefreshing = isLoading,
                 hasMessages = hasMessages,
                 gpsActive = gpsModeActive,
-                onInfoClick = { onInfoClick(InfoDialogData(title = resources.getString(R.string.common_messages_title, activeStationName), groupedMsgs = groupedMessagesList)) },
+                onInfoClick = {
+                    onInfoClick(InfoDialogData(
+                        title = resources.getString(R.string.common_messages_title, activeStationName),
+                        groupedMsgs = if (hasMessages) groupedMessagesList else hiddenMessagesList
+                    ))
+                },
                 onGps = {
                     scope.launch {
                         showPickerSheet = true
                         pickerLoading = true
                         pickerError = null
                         pickerCandidates = emptyList()
-                        pickerFilterOverride = false
+                        pickerFilterOverride = true // = „Alle“
 
                         val fine = ContextCompat.checkSelfPermission(context, android.Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
                         val coarse = ContextCompat.checkSelfPermission(context, android.Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
@@ -631,12 +644,11 @@ fun DashboardScreen(repo: FavoritesRepository, onInfoClick: (InfoDialogData) -> 
                             } else {
                                 pickerLocation = loc.latitude to loc.longitude
                                 val count = repo.getNearestCountNow()
-                                val stationId = repo.getActiveStationIdNow()
-                                val filter = FilterStateStore(context).getTabState(stationId)
+                                // Picker startet ungefiltert (Tab-Filter der Station würde z. B. Bushalte verstecken).
                                 val stops = StopsRepository(context).getAllStops()
                                 pickerCandidates = NearestStationsFinder.findNearestStops(
                                     stops = stops, userLat = loc.latitude, userLon = loc.longitude,
-                                    count = count, transportFilter = filter
+                                    count = count, transportFilter = null
                                 )
                                 if (pickerCandidates.isEmpty()) pickerError = resources.getString(R.string.main_picker_no_stations_nearby)
                             }
@@ -763,6 +775,9 @@ fun DashboardScreen(repo: FavoritesRepository, onInfoClick: (InfoDialogData) -> 
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(stringResource(R.string.main_picker_title), color = UestraColors.TextMain, fontSize = 16.sp,
                         modifier = Modifier.weight(1f))
+                }
+                // Unter dem Titel: Hinweis bzw. „Alle anzeigen“ (nur wenn die Station einen Filter hat).
+                Row {
                     if (currentGlobalFilter.value != TransportFilter.ALL) {
                         TextButton(onClick = {
                             val nextOverride = !pickerFilterOverride
@@ -785,12 +800,18 @@ fun DashboardScreen(repo: FavoritesRepository, onInfoClick: (InfoDialogData) -> 
                                 }
                             }
                         }) {
-                            Text(if (pickerFilterOverride) stringResource(R.string.main_picker_filter_enable) else stringResource(R.string.main_picker_show_all),
+                            // „Alle“ aktiv → Hinweis, dass der Stationsfilter aufgehoben ist (Tipp = wieder filtern).
+                            val label = when {
+                                !pickerFilterOverride -> stringResource(R.string.main_picker_show_all)
+                                currentGlobalFilter.value == TransportFilter.BUS -> stringResource(R.string.common_picker_filter_cleared_bus)
+                                else -> stringResource(R.string.common_picker_filter_cleared_tram)
+                            }
+                            Text(label, fontSize = if (pickerFilterOverride) 12.sp else 14.sp,
                                 color = if (pickerFilterOverride) UestraColors.TextSub else UestraColors.Teal)
                         }
                     }
                 }
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(4.dp))
 
                 // Auto-Folgen-Row — immer sichtbar
                 Row(
@@ -850,7 +871,9 @@ fun DashboardScreen(repo: FavoritesRepository, onInfoClick: (InfoDialogData) -> 
                                 modifier = Modifier.fillMaxWidth().clickable {
                                     scope.launch {
                                         repo.setActiveStation(c.stopId, c.name)
-                                        if (pickerFilterOverride) filterState.setTabState(c.stopId, TransportFilter.ALL)
+                                        if (de.dhde.hannover.departures.widget.data.shouldResetTabFilter(filterState.getTabState(c.stopId), c.transportTypes)) {
+                                            filterState.setTabState(c.stopId, TransportFilter.ALL)
+                                        }
                                         de.dhde.hannover.departures.widget.data.WidgetSessionStore(context).setGpsMode(false)
                                         de.dhde.hannover.departures.widget.debug.DebugLog.log(
                                             "[picker] app pick: stopId=${c.stopId} overrideFilter=$pickerFilterOverride"
@@ -909,8 +932,8 @@ fun WidgetHeader(stationName: String, isRefreshing: Boolean, hasMessages: Boolea
                 )
             }
         } else {
-            // Graues (i) = keine Meldungen (wie im Widget); Name springt nicht.
-            Box(modifier = Modifier.size(36.dp), contentAlignment = Alignment.Center) {
+            // Graues (i) = keine eingeblendeten Meldungen; Tipp zeigt die ausgeblendeten (wie im Widget).
+            Box(modifier = Modifier.size(36.dp).clickable { onInfoClick() }, contentAlignment = Alignment.Center) {
                 Icon(
                     androidx.compose.ui.res.painterResource(android.R.drawable.ic_dialog_info),
                     contentDescription = stringResource(R.string.common_no_messages),

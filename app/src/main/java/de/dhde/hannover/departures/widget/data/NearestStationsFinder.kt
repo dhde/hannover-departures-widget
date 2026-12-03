@@ -51,3 +51,15 @@ object NearestStationsFinder {
         .toList()
     }
 }
+
+/**
+ * Soll der gespeicherte Bus/Tram-Filter einer im Picker gewählten Station auf „Alle" zurück?
+ * Nur wenn er sie sonst komplett ausblenden würde (z. B. Tram-Filter an einem reinen Bushalt).
+ * Unbekannte Typen (leere Liste) gelten als passend.
+ */
+fun shouldResetTabFilter(saved: TransportFilter, candidateTypes: List<String>): Boolean = when {
+    candidateTypes.isEmpty() -> false
+    saved == TransportFilter.BUS -> "BUS" !in candidateTypes
+    saved == TransportFilter.TRAM -> "TRAM" !in candidateTypes
+    else -> false
+}

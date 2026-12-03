@@ -109,4 +109,15 @@ class NearestStationsFinderTest {
         )
         assertEquals(setOf("BUS", "TRAM"), result.first().transportTypes.toSet())
     }
+
+    @Test
+    fun shouldResetTabFilter_nurWennGespeicherterFilterDieStationAusblendet() {
+        assertEquals(false, shouldResetTabFilter(TransportFilter.ALL, listOf("BUS")))
+        assertEquals(false, shouldResetTabFilter(TransportFilter.BUS, listOf("BUS")))
+        assertEquals(false, shouldResetTabFilter(TransportFilter.TRAM, listOf("TRAM", "BUS")))
+        assertEquals(true, shouldResetTabFilter(TransportFilter.TRAM, listOf("BUS")))
+        assertEquals(true, shouldResetTabFilter(TransportFilter.BUS, listOf("TRAM")))
+        // Typen unbekannt → konservativ: passt
+        assertEquals(false, shouldResetTabFilter(TransportFilter.TRAM, emptyList()))
+    }
 }

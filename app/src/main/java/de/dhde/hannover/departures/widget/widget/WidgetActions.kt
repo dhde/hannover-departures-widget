@@ -22,6 +22,7 @@ import de.dhde.hannover.departures.widget.data.StopsRepository
 import de.dhde.hannover.departures.widget.data.TimeFormat
 import de.dhde.hannover.departures.widget.data.TrackedMessage
 import de.dhde.hannover.departures.widget.data.TransportFilter
+import de.dhde.hannover.departures.widget.data.shouldResetTabFilter
 import de.dhde.hannover.departures.widget.data.WidgetSessionStore
 import de.dhde.hannover.departures.widget.data.fetchDepartures
 import java.time.Instant
@@ -460,7 +461,7 @@ class OpenPickerAction : ActionCallback {
         val globalFilter = filters.getTabState(currentStationId)
 
         de.dhde.hannover.departures.widget.debug.DebugLog.log(
-            "[picker] open: nearestCount=? filter=$globalFilter gpsActiveBefore=${session.isGpsModeActive()}"
+            "[picker] open: nearestCount=? stationFilter=$globalFilter (Picker startet mit ALL) gpsActiveBefore=${session.isGpsModeActive()}"
         )
 
         val loc = getBestLocation(context)
@@ -473,14 +474,16 @@ class OpenPickerAction : ActionCallback {
             session.setPickerLocation(loc.latitude, loc.longitude)
             val allStops = stopsRepo.getAllStops()
             de.dhde.hannover.departures.widget.debug.DebugLog.log(
-                "[picker] finder: stopsInCache=${allStops.size} count=$count filter=$globalFilter"
+                "[picker] finder: stopsInCache=${allStops.size} count=$count filter=ALL"
             )
+            // Picker startet immer ungefiltert – der Tab-Filter der aktiven Station
+            // (z. B. Tram) würde sonst reine Bushalte in der Umgebung verstecken.
             NearestStationsFinder.findNearestStops(
                 stops = allStops,
                 userLat = loc.latitude,
                 userLon = loc.longitude,
                 count = count,
-                transportFilter = globalFilter
+                transportFilter = null
             )
         } else {
             session.setPickerLocation(null, null)
@@ -493,7 +496,14 @@ class OpenPickerAction : ActionCallback {
 
         val json = if (candidates.isEmpty()) null else Gson().toJson(candidates)
         session.setPickerCandidatesJson(json)
-        session.setPickerFilterOverride(null)
+        session.setPickerFilterOverride("ALL")
+        session.setPickerPrevFilter(
+            when (globalFilter) {
+                TransportFilter.BUS -> "BUS"
+                TransportFilter.TRAM -> "TRAM"
+                else -> null
+            }
+        )
         session.setPickerOpenedAt(System.currentTimeMillis())
         session.setPickerMode(true)
 
@@ -507,6 +517,8 @@ class PickCandidateAction : ActionCallback {
     companion object {
         val KEY_STOP_ID = ActionParameters.Key<String>("stopId")
         val KEY_STOP_NAME = ActionParameters.Key<String>("stopName")
+        /** Verkehrsmittel des Kandidaten, kommagetrennt ("BUS,TRAM"). */
+        val KEY_STOP_TYPES = ActionParameters.Key<String>("stopTypes")
     }
 
     override suspend fun onAction(
@@ -520,14 +532,15 @@ class PickCandidateAction : ActionCallback {
 
         val stopId = parameters[KEY_STOP_ID] ?: return
         val stopName = parameters[KEY_STOP_NAME] ?: stopId
-        val override = session.getPickerFilterOverride()
+        val types = parameters[KEY_STOP_TYPES].orEmpty().split(',').filter { it.isNotBlank() }
+        val resetFilter = shouldResetTabFilter(filters.getTabState(stopId), types)
 
         de.dhde.hannover.departures.widget.debug.DebugLog.log(
-            "[picker] pick: stopId=$stopId overrideFilter=$override"
+            "[picker] pick: stopId=$stopId types=$types resetTabFilter=$resetFilter"
         )
 
         favRepo.setActiveStation(stopId, stopName)
-        if (override == "ALL") {
+        if (resetFilter) {
             filters.setTabState(stopId, TransportFilter.ALL)
         }
         filters.setPlatformState(stopId, null)

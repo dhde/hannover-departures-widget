@@ -17,4 +17,8 @@
     <!-- Abfahrtszeit in der letzten Minute bzw. vermutlich schon abgefahren (Widget + App) -->
     <string name="common_time_now">jetzt</string>
     <string name="common_time_gone">evtl. weg?</string>
+    <!-- Picker: vom Stationsfilter übernommener Bus/Bahn-Filter wurde aufgehoben -->
+    <string name="common_picker_filter_cleared_bus">Filter „Bus“ aufgehoben – tippen für nur Bus</string>
+    <string name="common_picker_filter_cleared_tram">Filter „Bahn“ aufgehoben – tippen für nur Bahn</string>
+    <string name="common_no_messages_lines">Keine Meldungen für diese Linien</string>
 </resources>

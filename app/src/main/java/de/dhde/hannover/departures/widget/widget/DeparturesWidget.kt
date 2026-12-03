@@ -1,5 +1,6 @@
 package de.dhde.hannover.departures.widget.widget
 
+import de.dhde.hannover.departures.widget.data.hiddenMessagesByLine
 import android.content.Context
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -320,6 +321,7 @@ class DeparturesWidget : GlanceAppWidget() {
             val platformPickerOpen by session.platformPickerOpenFlow().collectAsState(initial = false)
             val pickerCandidatesJson by session.pickerCandidatesFlow().collectAsState(initial = null)
             val pickerFilterOverride by session.pickerFilterOverrideFlow().collectAsState(initial = null)
+            val pickerPrevFilter by session.pickerPrevFilterFlow().collectAsState(initial = null)
             val transportFilters by repo.transportTypesFlow.collectAsState(initial = setOf("Stadtbahn", "Bus", "S-Bahn"))
             val ignoredMessages by repo.ignoredMessagesFlow.collectAsState(initial = emptySet())
             val favoritesHeight by repo.favoritesHeightFlow.collectAsState(initial = "STANDARD")
@@ -399,7 +401,8 @@ class DeparturesWidget : GlanceAppWidget() {
                 pickerMode       = pickerMode,
                 platformPickerOpen = platformPickerOpen,
                 pickerCandidatesJson = pickerCandidatesJson,
-                pickerFilterOverride = pickerFilterOverride
+                pickerFilterOverride = pickerFilterOverride,
+                pickerPrevFilter = pickerPrevFilter
             )
           }
         }
@@ -436,7 +439,8 @@ class DeparturesWidget : GlanceAppWidget() {
         pickerMode: Boolean = false,
         platformPickerOpen: Boolean = false,
         pickerCandidatesJson: String? = null,
-        pickerFilterOverride: String? = null
+        pickerFilterOverride: String? = null,
+        pickerPrevFilter: String? = null
     ) {
         val context = LocalContext.current
         val visible = visibleDepartures(
@@ -453,7 +457,8 @@ class DeparturesWidget : GlanceAppWidget() {
                 PickerLayout(
                     candidatesJson = pickerCandidatesJson,
                     filterOverride = pickerFilterOverride,
-                    globalFilter = tabState
+                    globalFilter = tabState,
+                    prevFilter = pickerPrevFilter
                 )
             } else if (platformPickerOpen && visible.platforms.size >= 2) {
                 PlatformPickerLayout(visible.platforms, visible.activePlatform)
@@ -483,8 +488,11 @@ class DeparturesWidget : GlanceAppWidget() {
                     context.getString(R.string.common_line_colon, lm.line) + "\n" + lm.messages.joinToString("\n") { it.content }
                 }
             val groupedMessagesJson = com.google.gson.Gson().toJson(groupedMessagesList)
+            // Graues (i): ausgeblendete Meldungen der sichtbaren Linien (ggf. leer → „Keine Meldungen …“).
+            val hiddenMessagesJson = if (hasMessages) "[]" else
+                com.google.gson.Gson().toJson(hiddenMessagesByLine(filtered, ignoredMessages))
 
-            Header(stationName, gpsModeActive, isRefreshing, hasMessages, groupedMessages, groupedMessagesJson)
+            Header(stationName, gpsModeActive, isRefreshing, hasMessages, groupedMessages, groupedMessagesJson, hiddenMessagesJson)
             
             FilterSegmentedRow(tabState, visible.platforms, visible.activePlatform, filterHeight)
 
@@ -559,7 +567,8 @@ class DeparturesWidget : GlanceAppWidget() {
     private fun PickerLayout(
         candidatesJson: String?,
         filterOverride: String?,
-        globalFilter: TransportFilter
+        globalFilter: TransportFilter,
+        prevFilter: String? = null
     ) {
         val context = LocalContext.current
         val candidates: List<StopCandidate> = if (candidatesJson.isNullOrBlank()) {
@@ -626,6 +635,24 @@ class DeparturesWidget : GlanceAppWidget() {
                 )
             }
 
+            // Hinweis: Der Bus/Bahn-Filter der aktiven Station gilt im Picker nicht mehr.
+            // Nur solange „Alle" aktiv ist; Tipp schaltet den alten Filter wieder ein.
+            if (effectiveFilter == TransportFilter.ALL && (prevFilter == "BUS" || prevFilter == "TRAM")) {
+                Text(
+                    text = context.getString(
+                        if (prevFilter == "BUS") R.string.common_picker_filter_cleared_bus
+                        else R.string.common_picker_filter_cleared_tram
+                    ),
+                    modifier = GlanceModifier.fillMaxWidth()
+                        .padding(bottom = 2.dp)
+                        .clickable(actionRunCallback<SetPickerFilterAction>(
+                            actionParametersOf(SetPickerFilterAction.KEY_FILTER to prevFilter)
+                        )),
+                    style = TextStyle(color = ColorProvider(UestraColors.TextSub), fontSize = 12.sp),
+                    maxLines = 1
+                )
+            }
+
             // Auto-Folgen-Row — immer sichtbar, auch bei leeren Kandidaten
             Row(
                 modifier = GlanceModifier.fillMaxWidth()
@@ -670,7 +697,8 @@ class DeparturesWidget : GlanceAppWidget() {
                                         actionRunCallback<PickCandidateAction>(
                                             actionParametersOf(
                                                 PickCandidateAction.KEY_STOP_ID to c.stopId,
-                                                PickCandidateAction.KEY_STOP_NAME to c.name
+                                                PickCandidateAction.KEY_STOP_NAME to c.name,
+                                                PickCandidateAction.KEY_STOP_TYPES to c.transportTypes.joinToString(",")
                                             )
                                         )
                                     ),
@@ -734,7 +762,7 @@ class DeparturesWidget : GlanceAppWidget() {
     }
 
     @Composable
-    private fun Header(stationName: String, gpsModeActive: Boolean, isRefreshing: Boolean, hasMessages: Boolean = false, groupedMessages: String = "", groupedMessagesJson: String = "") {
+    private fun Header(stationName: String, gpsModeActive: Boolean, isRefreshing: Boolean, hasMessages: Boolean = false, groupedMessages: String = "", groupedMessagesJson: String = "", hiddenMessagesJson: String = "[]") {
         val context = LocalContext.current
         Row(
             modifier = GlanceModifier.fillMaxWidth().padding(bottom = 6.dp),
@@ -762,11 +790,13 @@ class DeparturesWidget : GlanceAppWidget() {
                     )
                 }
             } else {
-                // Platz freihalten, damit der Name nicht springt. Tipp öffnet den Meldungsfilter
-                // in den Optionen, um ausgeblendete Meldungen wieder lesen/einblenden zu können.
+                // Platz freihalten, damit der Name nicht springt. Tipp öffnet denselben Meldungsdialog
+                // wie das gelbe (i), mit den ausgeblendeten Meldungen der sichtbaren Linien.
                 val filterIntent = Intent(context, de.dhde.hannover.departures.widget.MainActivity::class.java).apply {
-                    action = de.dhde.hannover.departures.widget.MainActivity.ACTION_OPEN_MESSAGE_FILTER
+                    action = "de.dhde.hannover.departures.SHOW_INFO"
                     flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    putExtra("info_title", context.getString(R.string.common_messages_title, stationName))
+                    putExtra("info_msgs_json", hiddenMessagesJson)
                 }
                 // Graues (i) zeigt „keine Meldungen“ an.
                 Box(
