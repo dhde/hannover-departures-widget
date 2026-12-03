@@ -1,5 +1,6 @@
 package de.dhde.hannover.departures.widget.widget
 
+import de.dhde.hannover.departures.widget.data.hiddenMessagesByLine
 import android.content.Context
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -487,8 +488,11 @@ class DeparturesWidget : GlanceAppWidget() {
                     context.getString(R.string.common_line_colon, lm.line) + "\n" + lm.messages.joinToString("\n") { it.content }
                 }
             val groupedMessagesJson = com.google.gson.Gson().toJson(groupedMessagesList)
+            // Graues (i): ausgeblendete Meldungen der sichtbaren Linien (ggf. leer → „Keine Meldungen …“).
+            val hiddenMessagesJson = if (hasMessages) "[]" else
+                com.google.gson.Gson().toJson(hiddenMessagesByLine(filtered, ignoredMessages))
 
-            Header(stationName, gpsModeActive, isRefreshing, hasMessages, groupedMessages, groupedMessagesJson)
+            Header(stationName, gpsModeActive, isRefreshing, hasMessages, groupedMessages, groupedMessagesJson, hiddenMessagesJson)
             
             FilterSegmentedRow(tabState, visible.platforms, visible.activePlatform, filterHeight)
 
@@ -758,7 +762,7 @@ class DeparturesWidget : GlanceAppWidget() {
     }
 
     @Composable
-    private fun Header(stationName: String, gpsModeActive: Boolean, isRefreshing: Boolean, hasMessages: Boolean = false, groupedMessages: String = "", groupedMessagesJson: String = "") {
+    private fun Header(stationName: String, gpsModeActive: Boolean, isRefreshing: Boolean, hasMessages: Boolean = false, groupedMessages: String = "", groupedMessagesJson: String = "", hiddenMessagesJson: String = "[]") {
         val context = LocalContext.current
         Row(
             modifier = GlanceModifier.fillMaxWidth().padding(bottom = 6.dp),
@@ -786,11 +790,13 @@ class DeparturesWidget : GlanceAppWidget() {
                     )
                 }
             } else {
-                // Platz freihalten, damit der Name nicht springt. Tipp öffnet den Meldungsfilter
-                // in den Optionen, um ausgeblendete Meldungen wieder lesen/einblenden zu können.
+                // Platz freihalten, damit der Name nicht springt. Tipp öffnet denselben Meldungsdialog
+                // wie das gelbe (i), mit den ausgeblendeten Meldungen der sichtbaren Linien.
                 val filterIntent = Intent(context, de.dhde.hannover.departures.widget.MainActivity::class.java).apply {
-                    action = de.dhde.hannover.departures.widget.MainActivity.ACTION_OPEN_MESSAGE_FILTER
+                    action = "de.dhde.hannover.departures.SHOW_INFO"
                     flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    putExtra("info_title", context.getString(R.string.common_messages_title, stationName))
+                    putExtra("info_msgs_json", hiddenMessagesJson)
                 }
                 // Graues (i) zeigt „keine Meldungen“ an.
                 Box(

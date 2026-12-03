@@ -192,7 +192,13 @@ class MainActivity : ComponentActivity() {
                                             fontSize = 16.sp,
                                             lineHeight = 24.sp
                                         )
-                                    } else if (data.groupedMsgs != null) {
+                                    } else if (data.groupedMsgs.isNullOrEmpty()) {
+                                        Text(
+                                            text = stringResource(R.string.common_no_messages_lines),
+                                            color = UestraColors.TextSub,
+                                            fontSize = 16.sp
+                                        )
+                                    } else {
                                         data.groupedMsgs.forEach { (line, lineMsgs) ->
                                             Text(
                                                 text = stringResource(R.string.common_line_colon, line),
@@ -562,6 +568,9 @@ fun DashboardScreen(repo: FavoritesRepository, onInfoClick: (InfoDialogData) -> 
         messagesDeps.groupBy { it.lineShort }
             .map { (line, deps) -> LineMessages(line, deps.flatMap { it.messages }.distinctBy { it.id }) }
     } else emptyList()
+    // Für das graue (i): ausgeblendete Meldungen der sichtbaren Linien.
+    val hiddenMessagesList = if (hasMessages) emptyList()
+        else de.dhde.hannover.departures.widget.data.hiddenMessagesByLine(filtered, ignoredMessages)
 
     Column(
         modifier = Modifier.fillMaxSize().background(UestraColors.DarkBg)
@@ -608,7 +617,12 @@ fun DashboardScreen(repo: FavoritesRepository, onInfoClick: (InfoDialogData) -> 
                 isRefreshing = isLoading,
                 hasMessages = hasMessages,
                 gpsActive = gpsModeActive,
-                onInfoClick = { onInfoClick(InfoDialogData(title = resources.getString(R.string.common_messages_title, activeStationName), groupedMsgs = groupedMessagesList)) },
+                onInfoClick = {
+                    onInfoClick(InfoDialogData(
+                        title = resources.getString(R.string.common_messages_title, activeStationName),
+                        groupedMsgs = if (hasMessages) groupedMessagesList else hiddenMessagesList
+                    ))
+                },
                 onGps = {
                     scope.launch {
                         showPickerSheet = true
@@ -918,8 +932,8 @@ fun WidgetHeader(stationName: String, isRefreshing: Boolean, hasMessages: Boolea
                 )
             }
         } else {
-            // Graues (i) = keine Meldungen (wie im Widget); Name springt nicht.
-            Box(modifier = Modifier.size(36.dp), contentAlignment = Alignment.Center) {
+            // Graues (i) = keine eingeblendeten Meldungen; Tipp zeigt die ausgeblendeten (wie im Widget).
+            Box(modifier = Modifier.size(36.dp).clickable { onInfoClick() }, contentAlignment = Alignment.Center) {
                 Icon(
                     androidx.compose.ui.res.painterResource(android.R.drawable.ic_dialog_info),
                     contentDescription = stringResource(R.string.common_no_messages),
