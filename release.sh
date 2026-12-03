@@ -2,29 +2,22 @@
 set -e
 
 # Konfiguration
-TAG="v1.11.2"                   # Release-Tag (z. B. v1.0.0)
+TAG="v1.12.0"                   # Release-Tag (z. B. v1.0.0)
 ASSET_FILE="./app/build/outputs/apk/release/app-release.apk"  # Pfad zur Asset-Datei
-RELEASE_TITLE="Üstra Widget 1.11.2" # Optional: Release-Titel
+RELEASE_TITLE="Üstra Widget 1.12.0" # Optional: Release-Titel
 RELEASE_NOTES=$(cat <<'NOTES'
-## Üstra Widget 1.11.2
+## Üstra Widget 1.12.0
 
-### 🚏 Steige
+### 📍 Station in der Nähe wählen
 
-- Am Kröpcke fehlte im Bahn-Filter ein Steig, obwohl genug Platz war. Jetzt sind alle Steige zu sehen.
-- Hinter den Steig-Chips gibt es einen **„▾“**-Button. Er öffnet die Steig-Liste mit Linien und Zielen, auch wenn alle Chips passen.
-- Ist ein Steig gewählt, lädt das Widget die Abfahrten nur für diesen Steig. So erscheinen alle kommenden Abfahrten, nicht nur wenige.
-- Steige haben keine internen vierstelligen Nummern mehr (z.B. Noltemeyerbrücke „#2174“ → „#4“). Die Nummern sind auf jedem Gerät gleich.
+- Die Stationsauswahl per GPS zeigt jetzt immer alle Halte in der Nähe, Bus und Bahn. Bisher galt dort der Bus/Bahn-Filter der aktuellen Station. Mit „Nur Bahn“ fehlten so z.B. in Garbsen alle reinen Bushalte.
+- War ein Filter aktiv, steht unter „Station wählen“ ein Hinweis wie *„Filter „Bahn“ aufgehoben – tippen für nur Bahn“*. Ein Tipp darauf schaltet den Filter wieder ein.
+- Der Filter einer gewählten Station wird nur noch zurückgesetzt, wenn die Station damit leer bliebe.
 
 ### ℹ️ Meldungen
 
-- Jede Meldung lässt sich sofort ausblenden, das Schloss ist weg.
-- Ohne Meldungen zeigt das Widget ein graues (i). Ein Tipp darauf öffnet den Meldungsfilter, dort kann man ausgeblendete Meldungen nachlesen und wieder einblenden.
-- Der Haltestellenname springt nicht mehr, wenn das (i) erscheint oder verschwindet.
-
-### Kleinigkeiten
-
-- Suche: „oe“ findet „ö“ (ebenso ae/ä, ue/ü, ss/ß).
-- Sprachauswahl als Dropdown mit Flaggen.
+- Das graue (i) öffnet jetzt denselben Meldungsdialog wie das gelbe (i). Er zeigt die ausgeblendeten Meldungen der sichtbaren Linien. Häkchen entfernen blendet eine Meldung wieder ein.
+- Gibt es keine, steht dort „Keine Meldungen für diese Linien“.
 NOTES
 )  # Optional: Release-Notizen
 
