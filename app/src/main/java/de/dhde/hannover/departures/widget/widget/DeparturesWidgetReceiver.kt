@@ -32,9 +32,6 @@ class DeparturesWidgetReceiver : GlanceAppWidgetReceiver() {
             val scope = CoroutineScope(Dispatchers.IO)
             scope.launch {
                 val session = WidgetSessionStore(context)
-                // Ohne geänderten State recomposed Glance innerhalb einer laufenden Session nicht –
-                // dann bliebe die Anzeige stehen und der nächste Tick würde nie geplant.
-                session.setLastTickTs(System.currentTimeMillis())
                 if (session.isPickerModeActive() &&
                     System.currentTimeMillis() - session.getPickerOpenedAt() > 60_000L) {
                     de.dhde.hannover.departures.widget.debug.DebugLog.log("[picker] timeout after 60s, closing")
@@ -42,13 +39,26 @@ class DeparturesWidgetReceiver : GlanceAppWidgetReceiver() {
                     DeparturesWidget().updateAll(context)
                     return@launch
                 }
-                // Fix B-light: Im GPS-Modus die nächste Haltestelle bei den Minuten-Ticks
-                // neu bestimmen – aber NUR wenn der Bildschirm an ist (Nutzer schaut hin).
-                // Kein Hintergrund-Dauer-Tracking; bei ausgeschaltetem Display nur Redraw.
-                // Auf max. 1x pro Minute gedrosselt, da der Ticker vor Abfahrten alle 10 s feuert.
+                // Display aus (auch Always-On/Doze): nicht neu zeichnen. Jedes Neuzeichnen startet
+                // eine Glance-Session, deren SessionWorker die CPU bis ~45–50 s wachhält – der
+                // (nicht weckende) Tick feuert aber bei jedem fremden Kurz-Wakeup. Gemessen:
+                // ~11 min Wakelock pro 6,5 h Display aus. Stattdessen nur die Tick-Kette im
+                // Minutentakt weiterführen; beim Einschalten zeichnet ScreenOnRefreshManager sofort neu.
                 val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+                if (!pm.isInteractive) {
+                    de.dhde.hannover.departures.widget.debug.DebugLog.log("[ticker] display off, skip redraw")
+                    ScreenOnRefreshManager.syncFromRepo(context)
+                    WidgetTicker.scheduleNextTick(context, nextDepartureIso = null, fastTick = false)
+                    return@launch
+                }
+                // Ohne geänderten State recomposed Glance innerhalb einer laufenden Session nicht –
+                // dann bliebe die Anzeige stehen und der nächste Tick würde nie geplant.
+                session.setLastTickTs(System.currentTimeMillis())
+                // Fix B-light: Im GPS-Modus die nächste Haltestelle bei den Minuten-Ticks
+                // neu bestimmen (hier ist der Bildschirm an, der Nutzer schaut hin).
+                // Auf max. 1x pro Minute gedrosselt, da der Ticker vor Abfahrten alle 10 s feuert.
                 val now = System.currentTimeMillis()
-                if (session.isGpsModeActive() && pm.isInteractive &&
+                if (session.isGpsModeActive() &&
                     now - session.getLastGpsTickTs() >= 55_000L) {
                     session.setLastGpsTickTs(now)
                     RefreshAction.triggerUpdate(context)

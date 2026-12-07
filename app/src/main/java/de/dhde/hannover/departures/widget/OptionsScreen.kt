@@ -108,7 +108,7 @@ fun OptionsScreen(
                         repo.setMaxRows(10)
                         repo.setAutoRefreshOnInteraction(false)
                         repo.setRefreshOnScreenOn(false)
-                        de.dhde.hannover.departures.widget.widget.ScreenOnRefreshManager.ensureState(context, false)
+                        de.dhde.hannover.departures.widget.widget.ScreenOnRefreshManager.syncFromRepo(context)
                         repo.setAllowDuplicates(false)
                         repo.setNearestCount(3)
                         repo.setCountdownFormat(de.dhde.hannover.departures.widget.data.TimeFormat.DEFAULT_COUNTDOWN)
@@ -601,7 +601,7 @@ private fun RefreshOnScreenOnCard(
     val toggle: (Boolean) -> Unit = { enabled ->
         scope.launch {
             repo.setRefreshOnScreenOn(enabled)
-            de.dhde.hannover.departures.widget.widget.ScreenOnRefreshManager.ensureState(context, enabled)
+            de.dhde.hannover.departures.widget.widget.ScreenOnRefreshManager.syncFromRepo(context)
         }
     }
     Card(
